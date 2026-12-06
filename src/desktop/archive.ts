@@ -4,6 +4,9 @@ import type { Progress } from "../shared/progress.ts";
 import { compressFile, type Entry, pack, storeFile } from "../shared/zip.ts";
 import type { architectures, platforms } from "./download.ts";
 import { patchExperimentSettings } from "./experiments/settings.ts";
+import { type hideTargets, patchHidden } from "./hide.ts";
+import { patchCircleIcons } from "./icons.ts";
+import { patchThemeColors, themeColors } from "./theme.ts";
 
 const executables = {
     linux: ["bin/DiscordDevelopment", "bin/discord-phoenix"],
@@ -18,6 +21,12 @@ const hostAbi = {
 
 export interface DesktopPatchOptions {
     experiments?: boolean;
+    /** Discord theme CSS whose root colour variables replace Phoenix's built-in dark theme colours. */
+    themeCss?: string;
+    /** UI elements to remove from Phoenix. */
+    hide?: (keyof typeof hideTargets)[];
+    /** Round server icons instead of Phoenix's squircles. */
+    circleIcons?: boolean;
     onProgress?: (progress: Progress) => void;
     onWarning?: (message: string) => void;
 }
@@ -99,7 +108,7 @@ export async function* desktopFiles(
     tar: Blob | ReadableStream<Bytes>,
     platform: keyof typeof platforms,
     arch: keyof typeof architectures,
-    { experiments = true, onProgress, onWarning }: DesktopPatchOptions = {}
+    { experiments = true, themeCss, hide = [], circleIcons, onProgress, onWarning }: DesktopPatchOptions = {}
 ) {
     const executablePaths = executables[platform];
     const names = new Set<string>();
@@ -160,6 +169,26 @@ export async function* desktopFiles(
                         const reason = error instanceof Error ? error.message : String(error);
                         onWarning?.(`Could not enable Experiments in ${name}. ${reason}`);
                     }
+                }
+                if (themeCss !== undefined) {
+                    onProgress?.({ status: "Applying the theme colours…", completed: start, total });
+                    try {
+                        if (!patchThemeColors(bytes, themeColors(themeCss))) {
+                            onWarning?.("The theme sets none of Phoenix's dark theme colours.");
+                        }
+                    } catch (error) {
+                        const reason = error instanceof Error ? error.message : String(error);
+                        onWarning?.(`Could not apply the theme to ${name}. ${reason}`);
+                    }
+                }
+                if (hide.length) {
+                    onProgress?.({ status: "Hiding UI elements…", completed: start, total });
+                    for (const failure of patchHidden(bytes, hide)) {
+                        onWarning?.(failure);
+                    }
+                }
+                if (circleIcons && !patchCircleIcons(bytes)) {
+                    onWarning?.(`Could not find the server icon masks in ${name}.`);
                 }
                 let position = 0;
                 file = new ReadableStream({

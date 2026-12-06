@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createWriteStream, openAsBlob } from "node:fs";
-import { mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -16,6 +16,7 @@ import {
     isPlatform,
     type platforms
 } from "../src/desktop/download.ts";
+import { hideTargets, isHideTarget } from "../src/desktop/hide.ts";
 import { writeArchive } from "./lib/archiveOutput.ts";
 import { checkOutput } from "./lib/output.ts";
 import { createProgressDisplay, trackBytes } from "./lib/progress.ts";
@@ -114,6 +115,34 @@ async function openLocalArchive(input: string, sha256?: string) {
     };
 }
 
+// Reads a theme file or URL and inlines its @import rules, since themes like Catppuccin are only an @import.
+async function readTheme(source: string, depth = 0): Promise<string> {
+    if (depth > 8) {
+        throw new Error(`Too many nested @import rules in ${source}`);
+    }
+    let css: string;
+    if (/^https?:\/\//i.test(source)) {
+        const response = await fetch(source);
+        if (!response.ok) {
+            throw new Error(`${source} returned HTTP ${response.status}.`);
+        }
+        css = await response.text();
+    } else {
+        css = await readFile(source, "utf8");
+    }
+    const imports = /@import\s+(?:url\(\s*)?["']?([^"')\s;]+)["']?\s*\)?[^;]*;/g;
+    const parts = await Promise.all(
+        [...css.matchAll(imports)].map(([, url]) =>
+            readTheme(
+                /^https?:\/\//i.test(source) ? new URL(url, source).href : resolve(dirname(source), url),
+                depth + 1
+            )
+        )
+    );
+    let index = 0;
+    return css.replace(imports, () => parts[index++]);
+}
+
 async function main() {
     const { values } = parseArgs({
         options: {
@@ -124,18 +153,28 @@ async function main() {
             output: { type: "string" },
             force: { type: "boolean", short: "f", default: false },
             "no-experiments": { type: "boolean" },
+            theme: { type: "string", multiple: true },
+            hide: { type: "string", multiple: true },
+            "circle-icons": { type: "boolean" },
             help: { type: "boolean", short: "h" }
         }
     });
     if (values.help) {
         console.log(
             `
-Usage: pnpm patch-desktop [--input FILE.distro] [--sha256 HASH] [--platform linux|osx|win] [--architecture x64|arm64] [--output PATH] [--force|-f] [--no-experiments]
+Usage: pnpm patch-desktop [--input FILE.distro] [--sha256 HASH] [--platform linux|osx|win] [--architecture x64|arm64] [--output PATH] [--force|-f] [--no-experiments] [--theme FILE|URL]... [--hide ELEMENT]... [--circle-icons]
 
 Without --input, downloads the latest Phoenix build for this computer's platform and architecture.
 With --input, patches an already downloaded full.distro archive instead, which also works offline.
 --sha256 accepts a hex digest or an SRI hash (sha256-…) and verifies the input archive.
 --no-experiments skips the optional patch that enables Experiments in Settings.
+--theme recolours Phoenix's Dark theme from a Discord theme's CSS colour variables (file or URL, @import followed).
+  Repeat it to layer themes; later ones win. Only colours apply: Phoenix has no DOM, so selectors and layout rules do nothing.
+--hide removes a UI element (x64 builds only). Repeat it for more. Elements:
+${Object.entries(hideTargets)
+    .map(([name, { description }]) => `  ${name}: ${description}`)
+    .join("\n")}
+--circle-icons makes server icons round instead of squircles.
 Saves the patched app to a directory. Use --output FILE.zip to write a ZIP.
 --force, -f replaces the existing output ZIP or the entire output directory.`.trim()
         );
@@ -161,6 +200,14 @@ Saves the patched app to a directory. Use --output FILE.zip to write a ZIP.
         throw new Error("--sha256 cannot be used without --input");
     }
 
+    const hide = values.hide ?? [];
+    const unknown = hide.find(target => !isHideTarget(target));
+    if (unknown !== undefined) {
+        throw new Error(`Unknown --hide element: ${unknown}. Choose from ${Object.keys(hideTargets).join(", ")}.`);
+    }
+    const themeCss = values.theme?.length
+        ? (await Promise.all(values.theme.map(source => readTheme(source)))).join("\n")
+        : undefined;
     const expectedSha256 = values.sha256 ? parseSha256(values.sha256) : undefined;
     const input = values.input;
     let output = values.output;
@@ -215,6 +262,9 @@ Saves the patched app to a directory. Use --output FILE.zip to write a ZIP.
         const tar = await openAsBlob(tarPath);
         const options: DesktopPatchOptions = {
             experiments: !values["no-experiments"],
+            themeCss,
+            hide: hide.filter(isHideTarget),
+            circleIcons: values["circle-icons"],
             onProgress: progress.update,
             onWarning(message) {
                 progress.clear();

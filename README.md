@@ -42,6 +42,18 @@ To patch an already downloaded `full.distro` instead of downloading it again (wo
 node scripts/patchDesktop.ts --input full.distro --sha256 sha256-... --output discord-phoenix
 ```
 
+### Themes
+
+Phoenix draws its UI natively, so CSS themes can't run in it. `--theme` instead copies a Discord theme's colour variables (like `--background-base-low`) into Phoenix's built-in Dark theme. Pass a file or URL; `@import` rules are followed. Selectors, layout tweaks and hidden elements are ignored.
+
+```sh
+node scripts/patchDesktop.ts --theme https://raw.githubusercontent.com/catppuccin/discord/refs/heads/main/themes/macchiato.theme.css
+```
+
+Select the Ash theme in Phoenix's Appearance settings to see it.
+
+`--circle-icons` makes server icons round again, like the old guild bar, instead of Phoenix's squircles.
+
 ### Enabling Experiments
 
 You can also just enable experiments without patching the gate. This is useful if you already have Phoenix access and just want to enable Experiments.
@@ -57,4 +69,3 @@ Run the following command. Adjust the architecture, density, package name, and o
 ```sh
 node scripts/patchAndroid.ts --architecture arm64_v8a --density xxhdpi --language en --package com.discord.phoenix --output phoenix.apk
 ```
-
