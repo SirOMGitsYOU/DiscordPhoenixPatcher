@@ -2,6 +2,8 @@ import { type Bytes, view } from "../shared/binary.ts";
 import { chunk, chunks } from "./chunks.ts";
 import { StringPool } from "./string-pool.ts";
 
+const rpcCacheProvider = "com.discord.phoenixpatcher.RpcCacheProvider";
+
 export const defaultPackage = "com.discord.phoenix";
 
 export function validatePackage(name: string) {
@@ -25,6 +27,7 @@ export function editManifest(input: Bytes, packageName: string): Bytes {
     const output: Bytes[] = [];
     let skippedDepth = 0;
     let renamed = false;
+    let rpcProvider = false;
     for (const node of nodes) {
         const data = view(node);
         const kind = data.getUint16(0, true);
@@ -60,7 +63,15 @@ export function editManifest(input: Bytes, packageName: string): Bytes {
                     break;
                 }
                 let replacement = value;
-                if (tag === "manifest" && name === "package") {
+                if (
+                    tag === "provider" &&
+                    name === "name" &&
+                    value === "io.sentry.android.core.SentryPerformanceProvider"
+                ) {
+                    // Repurpose Sentry's performance provider (harmless, runs at startup) to seed RPC.
+                    replacement = rpcCacheProvider;
+                    rpcProvider = true;
+                } else if (tag === "manifest" && name === "package") {
                     if (value !== "com.discord") {
                         throw new Error("Expected the Discord base manifest.");
                     }
@@ -96,6 +107,9 @@ export function editManifest(input: Bytes, packageName: string): Bytes {
     }
     if (!renamed) {
         throw new Error("Missing Android application ID.");
+    }
+    if (!rpcProvider) {
+        throw new Error("Missing the Sentry performance provider used to restore Android RPC.");
     }
     return chunk(input.slice(0, 8), pool.write(), ...output);
 }

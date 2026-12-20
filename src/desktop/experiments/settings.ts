@@ -187,16 +187,21 @@ export function patchExperimentSettings(bytes: Bytes) {
         const [experiments, buildOverrides, developerOptions] = indices;
         const { bytes, offset: base, targets } = entries;
         const returnsTrue = dispatch.visibleTarget(range);
-        const restricted = targets[buildOverrides];
-        if (restricted !== targets[developerOptions] || returnsTrue(restricted)) {
+        const restrictedTargets = [targets[buildOverrides], targets[developerOptions]].filter(
+            target => target !== undefined && !returnsTrue(target)
+        );
+        if (!restrictedTargets.length) {
             continue;
         }
 
-        const visible = new Set(targets.filter((target, index) => index !== experiments && returnsTrue(target)));
-        const [target] = visible;
-        if (visible.size === 1 && (targets[experiments] === restricted || targets[experiments] === target)) {
+        const visibleTargets = targets.filter((target, index) => index !== experiments && returnsTrue(target));
+        if (!visibleTargets.length) {
+            continue;
+        }
+
+        if (restrictedTargets.includes(targets[experiments]) || visibleTargets.includes(targets[experiments])) {
             const offset = base + experiments * entrySize;
-            const source = base + targets.indexOf(target) * entrySize;
+            const source = base + targets.indexOf(visibleTargets[0]) * entrySize;
             candidates.push({ bytes, entrySize, offset, source });
         }
     }

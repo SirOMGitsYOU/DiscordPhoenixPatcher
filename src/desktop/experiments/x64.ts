@@ -62,6 +62,7 @@ export function readX64VisibilityDispatch(code: MappedSection, offset: number) {
     }
 
     // MOV AL, 1; LEA index, [panel - first]; CMP index, limit; JA default
+    // Newer builds zero-extend the panel byte instead of preloading AL.
     const { bytes } = code;
     const compare = offset - 5;
     const index = table.index & 7;
@@ -72,9 +73,11 @@ export function readX64VisibilityDispatch(code: MappedSection, offset: number) {
     const displacement = bytes[lea + extendedIndex + 2];
     const firstPanel = -((displacement << 24) >> 24);
     const limit = bytes[compare + 2];
+    const knownOne = matches(bytes, start, 0xb0, 0x01);
+    const byteLoad = matches(bytes, lea - 4, 0x40, 0x0f, 0xb6) || matches(bytes, lea - 4, 0x0f, 0xb6);
     if (
         start < 0 ||
-        !matches(bytes, start, 0xb0, 0x01) ||
+        (!knownOne && !byteLoad) ||
         (extendedIndex && (bytes[lea] !== 0x44 || bytes[compare - 1] !== 0x41)) ||
         !matches(bytes, lea + extendedIndex, 0x8d) ||
         (operand & 0xf8) !== (0x40 | (index << 3)) ||
@@ -83,7 +86,7 @@ export function readX64VisibilityDispatch(code: MappedSection, offset: number) {
         limit > 0x7f ||
         !matches(bytes, compare, 0x83, 0xf8 | index, limit, 0x77)
     ) {
-        return;
+        return readSplitVisibilityDispatch(code, offset, table);
     }
 
     return {
@@ -95,11 +98,47 @@ export function readX64VisibilityDispatch(code: MappedSection, offset: number) {
     };
 }
 
+function readSplitVisibilityDispatch(
+    code: MappedSection,
+    offset: number,
+    table: NonNullable<ReturnType<typeof readX64JumpTable>>
+) {
+    if (offset < 49 || table.index !== 1) {
+        return;
+    }
+
+    const { bytes } = code;
+    const start = offset - 13;
+    const count = bytes[offset - 3] + 1;
+    const firstPanel = (bytes[offset - 6] << 24) >> 24;
+    const otherTable = readX64JumpTable(code, offset - 31);
+    // The Windows leaf function selects between adjacent tables based on a settings context bit.
+    if (
+        !matches(bytes, offset - 49, 0xf6, 0xc2, 0x01, 0x74, 0x1f) ||
+        !matches(bytes, start, 0x44, 0x0f, 0xb6, 0xc9, 0x41, 0x8d, 0x49) ||
+        !matches(bytes, offset - 5, 0x83, 0xf9, count - 1, 0x77) ||
+        firstPanel >= 0 ||
+        count > 128 ||
+        otherTable?.address !== table.address + count * table.entrySize
+    ) {
+        return;
+    }
+
+    return {
+        ...table,
+        start,
+        firstPanel: -firstPanel,
+        count,
+        visibleTarget: () => (target: number) => matches(bytes, target - code.address, 0xb0, 0x01, 0xc3)
+    };
+}
+
 function x64ReturnsTrue(code: MappedSection, target: number, functionStart: number) {
     const { address, bytes } = code;
     const offset = target - address;
     return (
         bytes[offset] === 0xc3 ||
+        matches(bytes, offset, 0xb0, 0x01, 0xc3) ||
         (matches(bytes, functionStart - address, 0x55, 0x48, 0x89, 0xe5) && matches(bytes, offset, 0x5d, 0xc3))
     );
 }

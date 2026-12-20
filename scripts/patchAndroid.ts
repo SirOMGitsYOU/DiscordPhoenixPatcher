@@ -99,7 +99,8 @@ async function main() {
     }
     progress.message("Patching and signing the APK…");
     const key = await signingKey(values.key ?? defaultKeyPath());
-    const apk = await buildApk(files, values.package, key, progress.update);
+    const rpcDex = new Uint8Array(await readFile(new URL("../rpc-cache/classes.dex", import.meta.url)));
+    const apk = await buildApk(files, values.package, key, rpcDex, progress.update);
     const writeStatus = "Writing the APK";
     progress.message(writeStatus);
     await writeArchive(apk, destination, values.force, writeStatus, progress.update);

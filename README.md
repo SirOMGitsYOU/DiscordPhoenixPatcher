@@ -2,7 +2,7 @@
 
 A tool to get a working Discord Phoenix build for both desktop and Android platforms.
 
-It downloads Phoenix from Discord's server, then applies a patch to remove the account access gate. Unlike alternatives, this doesn't include any mods. The Phoenix build is otherwise identical to the official Discord release.
+It downloads Phoenix from Discord's server, then applies a patch to remove the account access gate. The Phoenix build is otherwise identical to the official Discord release, apart from a small compatibility provider that restores Android rich presence (Discord's RPC service still reads a cache the Phoenix client no longer fills on fresh installs).
 
 ## Website
 

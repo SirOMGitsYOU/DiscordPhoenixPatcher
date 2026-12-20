@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createWriteStream, openAsBlob } from "node:fs";
-import { mkdir, mkdtemp, readFile, rename, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -43,7 +43,8 @@ async function extractDesktop(
         const stream = file.pipeThrough(
             trackBytes(bytesRead => progress.update({ status, completed: start + bytesRead, total }))
         );
-        await pipeline(stream, createWriteStream(destination, { flags: "wx", mode: permissions }));
+        await pipeline(stream, createWriteStream(destination));
+        await chmod(destination, permissions).catch(() => {});
     }
 }
 

@@ -9,15 +9,39 @@ type Elf = Pick<ReturnType<typeof readElf>, "is64Bit" | "dataSegments" | "reloca
     decodePointer?: (value: bigint) => number;
 };
 
-const experiment = "2026-11-phoenix-app-access";
+// The gate moved from a shared experiment to a platform-specific one in 2.0.101024,
+// so every experiment present in the host is patched.
+const experiments = [
+    "2026-11-phoenix-app-access",
+    "2026-12-phoenix-app-access",
+    "2026-12-phoenix-app-access-desktop",
+    "2027-01-phoenix-app-access",
+    "2027-01-phoenix-app-access-desktop",
+    "2027-02-phoenix-app-access",
+    "2027-02-phoenix-app-access-desktop",
+    "2027-03-phoenix-app-access",
+    "2027-03-phoenix-app-access-desktop"
+];
 
 export class MissingPhoenixHostExperimentError extends Error {
-    constructor() {
-        super(`Missing Phoenix host experiment ${experiment}.`);
+    constructor(message = `Missing Phoenix host experiment ${experiments.join(" or ")}.`) {
+        super(message);
     }
 }
 
-function experimentSlots(elf: Elf, rodata: MappedSection, relativeType: number | undefined, relocationLimit: number) {
+export class MissingPhoenixHostTableError extends MissingPhoenixHostExperimentError {
+    constructor(experiment: string) {
+        super(`Missing Phoenix host table for experiment ${experiment}.`);
+    }
+}
+
+function experimentSlots(
+    elf: Elf,
+    rodata: MappedSection,
+    relativeType: number | undefined,
+    relocationLimit: number,
+    experiment: string
+) {
     const name = utf8.encode(experiment);
     const strings = new Set<number>();
     for (const offset of byteSequenceOffsets(rodata.bytes, name)) {
@@ -31,22 +55,30 @@ function experimentSlots(elf: Elf, rodata: MappedSection, relativeType: number |
     const slots = new Set<number>();
     const segments = elf.dataSegments.map(segment => ({ address: segment.address, data: view(segment.bytes) }));
 
-    function hasExperimentLength(data: DataView, offset: number) {
+    function hasLength(data: DataView, offset: number, length: number) {
         return (
-            data.getUint32(offset + width, true) === name.length &&
+            data.getUint32(offset + width, true) === length &&
             (!elf.is64Bit || data.getUint32(offset + width + 4, true) === 0)
         );
+    }
+
+    function hasSmallLength(data: DataView, offset: number) {
+        const length = data.getUint32(offset + width, true);
+        return length > 0 && length <= 256 && (!elf.is64Bit || data.getUint32(offset + width + 4, true) === 0);
+    }
+
+    function readPointer(data: DataView, offset: number) {
+        const value = elf.is64Bit ? data.getBigUint64(offset, true) : BigInt(data.getUint32(offset, true));
+        return elf.decodePointer ? elf.decodePointer(value) : Number(value);
     }
 
     for (const { address, data } of segments) {
         const alignment = (width - (address % width)) % width;
         for (let offset = alignment; offset <= data.byteLength - 2 * width; offset += width) {
-            if (!hasExperimentLength(data, offset)) {
+            if (!hasLength(data, offset, name.length)) {
                 continue;
             }
-            const value = elf.is64Bit ? data.getBigUint64(offset, true) : BigInt(data.getUint32(offset, true));
-            const pointer = elf.decodePointer ? elf.decodePointer(value) : Number(value);
-            if (strings.has(pointer)) {
+            if (strings.has(readPointer(data, offset))) {
                 slots.add(address + offset);
             }
         }
@@ -63,7 +95,7 @@ function experimentSlots(elf: Elf, rodata: MappedSection, relativeType: number |
                 return (
                     offset >= 0 &&
                     offset <= segment.data.byteLength - 2 * width &&
-                    hasExperimentLength(segment.data, offset)
+                    hasLength(segment.data, offset, name.length)
                 );
             });
             if (mapped) {
@@ -73,8 +105,82 @@ function experimentSlots(elf: Elf, rodata: MappedSection, relativeType: number |
     }
 
     if (!slots.size) {
-        throw new Error(`Missing Phoenix host table for experiment ${experiment}.`);
+        throw new MissingPhoenixHostTableError(experiment);
     }
+
+    // Experiment definitions may place slice fields (such as treatment values) before the name slice.
+    const imageEnd = Math.max(
+        rodata.address + rodata.bytes.length,
+        ...segments.map(segment => segment.address + segment.data.byteLength)
+    );
+    const isDataPointer = (pointer: number) => pointer >= rodata.address && pointer < imageEnd;
+    const precedingCandidates = new Set<number>();
+    const precedingChains: { address: number; inline: boolean }[][] = [];
+    for (const slot of slots) {
+        const segment = segments.find(
+            segment => slot >= segment.address && slot < segment.address + segment.data.byteLength
+        );
+        if (!segment) {
+            continue;
+        }
+        const offset = slot - segment.address;
+        const chain: { address: number; inline: boolean }[] = [];
+        for (let step = 1; step <= 2; step++) {
+            const prev = offset - step * 2 * width;
+            if (prev < 0 || !hasSmallLength(segment.data, prev)) {
+                break;
+            }
+            const address = segment.address + prev;
+            const inline = isDataPointer(readPointer(segment.data, prev));
+            if (!inline && relativeType === undefined) {
+                break;
+            }
+            chain.push({ address, inline });
+            if (!inline) {
+                precedingCandidates.add(address);
+            }
+        }
+        if (chain.length) {
+            precedingChains.push(chain);
+        }
+    }
+    const relocatedPreceding = new Set<number>();
+    if (relativeType !== undefined && precedingCandidates.size) {
+        for (const { address, addend } of relativeRelocations(elf.relocations, relativeType, relocationLimit)) {
+            if (precedingCandidates.has(address) && isDataPointer(addend)) {
+                relocatedPreceding.add(address);
+            }
+        }
+    }
+    for (const chain of precedingChains) {
+        for (const { address, inline } of chain) {
+            if (!inline && !relocatedPreceding.has(address)) {
+                break;
+            }
+            slots.add(address);
+        }
+    }
+
+    // Some builds reach the experiment definition through a pointer table such as the GOT,
+    // so follow one level of indirection and let the reference scan see those loads too.
+    const definitions = new Set(slots);
+    if (relativeType === undefined || !elf.is64Bit) {
+        for (const { address, data } of segments) {
+            const alignment = (width - (address % width)) % width;
+            for (let offset = alignment; offset <= data.byteLength - width; offset += width) {
+                if (definitions.has(readPointer(data, offset))) {
+                    slots.add(address + offset);
+                }
+            }
+        }
+    } else {
+        for (const { address, addend } of relativeRelocations(elf.relocations, relativeType, relocationLimit)) {
+            if (definitions.has(addend) && address % width === 0) {
+                slots.add(address);
+            }
+        }
+    }
+
     return slots;
 }
 
@@ -131,15 +237,41 @@ export function patchPhoenixHost(bytes: Bytes, abi: string) {
 
     const code = image.section(text, true);
     const rodata = image.section(constants);
-    let slots: Set<number>;
+    let slotsFor: (experiment: string) => Set<number>;
     let findFunction: (reference: CodeRange, patchSize: number) => number;
     if (format !== "ELF") {
-        slots = experimentSlots({ ...image, relocations: [] }, rodata, undefined, 0);
+        const host = { ...image, relocations: [] };
+        slotsFor = experiment => experimentSlots(host, rodata, undefined, 0, experiment);
         const findRange = image.functionLookup(code);
-        findFunction = (reference, patchSize) => findRange(reference, patchSize).start - code.address;
+        findFunction = (reference, patchSize) => {
+            try {
+                return findRange(reference, patchSize).start - code.address;
+            } catch (error) {
+                if (format !== "PE" || !(error instanceof Error) || !error.message.includes("no function boundary")) {
+                    throw error;
+                }
+                // Tiny PE leaf stubs (lea + jmp) have no unwind record. Bound them by int3 padding.
+                const bytes = code.bytes;
+                const ref = reference.start - code.address;
+                const refEnd = reference.end - code.address;
+                let begin = ref;
+                while (begin > 0 && ref - begin < 64 && bytes[begin - 1] !== 0xcc) {
+                    begin--;
+                }
+                let end = refEnd;
+                while (end < bytes.length && end - refEnd < 64 && bytes[end] !== 0xcc) {
+                    end++;
+                }
+                if ((begin > 0 && bytes[begin - 1] !== 0xcc) || bytes[end] !== 0xcc || end - begin < patchSize) {
+                    throw error;
+                }
+                return begin;
+            }
+        };
     } else {
         // Bound packed relocations to one entry per four bytes of the host file.
-        slots = experimentSlots(image, rodata, patch.relativeType, Math.floor(bytes.byteLength / 4));
+        const relocationLimit = Math.floor(bytes.byteLength / 4);
+        slotsFor = experiment => experimentSlots(image, rodata, patch.relativeType, relocationLimit, experiment);
         if (image.is64Bit) {
             const findRange = unwindFunctionLookup(image, code);
             findFunction = (reference, patchSize) => findRange(reference, patchSize).start - code.address;
@@ -147,22 +279,38 @@ export function patchPhoenixHost(bytes: Bytes, abi: string) {
             findFunction = thumbFunctionLookup(image.section(".ARM.exidx"), code);
         }
     }
-    let evaluator: number | undefined;
-    for (const reference of patch.references(code, slots)) {
-        const offset = findFunction(reference, patch.returnTrue.length);
-        if (evaluator !== undefined && evaluator !== offset) {
-            throw new Error(`Multiple Phoenix host functions reference ${experiment} for ${abi}.`);
+
+    const evaluators = new Set<number>();
+    let present = false;
+    for (const experiment of experiments) {
+        let slots: Set<number>;
+        try {
+            slots = slotsFor(experiment);
+        } catch (error) {
+            // Builds older than the experiment simply do not carry it.
+            if (error instanceof MissingPhoenixHostExperimentError) {
+                continue;
+            }
+            throw error;
         }
-        evaluator = offset;
+        present = true;
+        for (const reference of patch.references(code, slots)) {
+            evaluators.add(findFunction(reference, patch.returnTrue.length));
+        }
     }
-    if (evaluator === undefined) {
-        throw new Error(`No Phoenix host function references ${experiment} for ${abi}.`);
+    if (!present) {
+        throw new MissingPhoenixHostExperimentError();
+    }
+    if (!evaluators.size) {
+        throw new Error(`No Phoenix host function references ${experiments.join(" or ")} for ${abi}.`);
     }
 
     // Rust returns Some(true) as 1 in the low byte of the return register.
-    code.bytes.set(patch.returnTrue, evaluator);
+    for (const evaluator of evaluators) {
+        code.bytes.set(patch.returnTrue, evaluator);
+    }
     return {
-        offset: code.bytes.byteOffset - bytes.byteOffset + evaluator,
+        offsets: [...evaluators].map(evaluator => code.bytes.byteOffset - bytes.byteOffset + evaluator),
         length: patch.returnTrue.length
     };
 }

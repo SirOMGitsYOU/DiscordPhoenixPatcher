@@ -1,4 +1,5 @@
 import { MissingPhoenixHostExperimentError, patchPhoenixHost } from "../native/host.ts";
+import type { Bytes } from "../shared/binary.ts";
 import type { Progress } from "../shared/progress.ts";
 import { type Entry, pack, readZip, replaceEntry, unpack } from "../shared/zip.ts";
 import { patchPhoenix } from "./dex.ts";
@@ -10,6 +11,7 @@ export async function buildApk(
     files: Blob[],
     packageName: string,
     key: JsonWebKey,
+    rpcDex: Bytes,
     progress: (update: Progress) => void
 ) {
     validatePackage(packageName);
@@ -94,6 +96,24 @@ export async function buildApk(
         })
     );
     await replaceEntry(resources, mergeResources(tables, packageName), false);
+
+    let lastDex = 1;
+    for (const name of output.keys()) {
+        const match = /^classes(\d*)\.dex$/.exec(name);
+        if (match) {
+            lastDex = Math.max(lastDex, Number(match[1] || 1));
+        }
+    }
+    const rpcEntry: Entry = {
+        name: `classes${lastDex + 1}.dex`,
+        method: 0,
+        crc: 0,
+        size: 0,
+        body: new Blob()
+    };
+    await replaceEntry(rpcEntry, rpcDex, true);
+    output.set(rpcEntry.name, rpcEntry);
+
     progress({ status: "Signing APK…", completed: 3, total: 4 });
     const apk = await signApk(pack([...output.values()]), key);
     progress({ status: "APK built.", completed: 4, total: 4 });

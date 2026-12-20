@@ -63,7 +63,8 @@ export async function patchPhoenix(bytes: Bytes): Promise<boolean> {
         uleb();
         uleb();
     }
-    const matches: number[] = [];
+    const preferred: number[] = [];
+    const fallback: number[] = [];
     for (let i = 0; i < direct + virtual; i++) {
         uleb();
         uleb();
@@ -103,10 +104,13 @@ export async function patchPhoenix(bytes: Bytes): Promise<boolean> {
                 candidates.push(pos + 4);
             }
         }
-        if (hasPhoenix) {
-            matches.push(...candidates);
+        if (candidates.length) {
+            // Older alphas reference the "phoenix" string from the same method as the
+            // launch preference read; newer ones moved it elsewhere in the class.
+            (hasPhoenix ? preferred : fallback).push(...candidates);
         }
     }
+    const matches = preferred.length ? preferred : fallback;
     if (matches.length !== 1) {
         throw new Error("This alpha's Phoenix launch preference is unsupported.");
     }

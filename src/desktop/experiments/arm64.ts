@@ -1,5 +1,5 @@
 import type { MappedSection } from "../../native/image.ts";
-import { arm64PcRelativeAddress } from "../../native/references.ts";
+import { arm64DirectBranchTarget, arm64PcRelativeAddress } from "../../native/references.ts";
 import { view } from "../../shared/binary.ts";
 
 function is(instruction: number, mask: number, opcode: number) {
@@ -163,7 +163,7 @@ function arm64VisibleTarget(
         const branch = read(offset);
         const outlined = is(branch, 0xfc000000, 0x14000000);
         if (outlined) {
-            offset += ((branch << 6) >> 6) * 4;
+            offset = arm64DirectBranchTarget(branch, offset);
         }
         return (
             offset >= 0 &&

@@ -1,6 +1,11 @@
 import { view } from "../shared/binary.ts";
 import type { MappedSection } from "./image.ts";
 
+export function arm64DirectBranchTarget(instruction: number, pc: number) {
+    const displacement = (instruction << 6) >> 6;
+    return pc + displacement * 4;
+}
+
 export function arm64PcRelativeAddress(instruction: number, pc: number) {
     const immediate = ((instruction >>> 5) & 0x7ffff) * 4 + ((instruction >>> 29) & 3);
     const displacement = (immediate << 11) >> 11;
